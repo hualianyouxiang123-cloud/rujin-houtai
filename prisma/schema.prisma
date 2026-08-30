@@ -1,0 +1,446 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  SALES_ADMIN
+  READONLY_ADMIN
+  SALESPERSON
+}
+
+enum EntityStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum PlanResult {
+  PENDING
+  HIT
+  MISS
+}
+
+enum PurchaseStatus {
+  ACTIVE
+  VOIDED
+}
+
+enum RegularPaymentMethod {
+  WECHAT_TRANSFER
+  DISTRIBUTION_CODE
+  ALIPAY
+}
+
+enum CloseStatus {
+  PENDING
+  CONFIRMED
+}
+
+enum ConflictStatus {
+  OPEN
+  RESOLVED_LOCAL
+  RESOLVED_SERVER
+}
+
+enum AdjustmentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AdjustmentAction {
+  CREATE
+  UPDATE
+  VOID
+}
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  username      String   @unique
+  displayName   String
+  passwordHash  String
+  role          Role
+  portalSlug    String?  @unique
+  active        Boolean  @default(true)
+  sessionVersion Int     @default(1)
+  totpSecret    String?
+  totpEnabled   Boolean  @default(false)
+  mustChangePassword Boolean @default(true)
+  riskThreshold Decimal? @db.Decimal(5, 4)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  groups               SalesGroup[]
+  customers            Customer[]
+  purchases            Purchase[]
+  plansCreated         DailyPlan[] @relation("PlanCreator")
+  payoutConfirmations  PayoutConfirmation[]
+  dailyCloses          DailyClose[]
+  adjustmentRequests   PurchaseAdjustmentRequest[] @relation("AdjustmentSalesperson")
+  adjustmentReviews    PurchaseAdjustmentRequest[] @relation("AdjustmentReviewer")
+  commissionResets     SalesCommissionReset[] @relation("CommissionSalesperson")
+  commissionResetActions SalesCommissionReset[] @relation("CommissionResetBy")
+  companyRevenueResetActions CompanyRevenueReset[] @relation("CompanyRevenueResetBy")
+  performanceAdjustments SalesPerformanceAdjustment[] @relation("PerformanceAdjustmentSalesperson")
+  specialTicketPayoutResolutions SpecialTicketPayoutResolution[] @relation("SpecialTicketPayoutHandler")
+  salesDailyReports    SalesDailyReport[] @relation("SalesDailyReportSalesperson")
+  auditLogs            AuditLog[]
+  syncReceipts         SyncReceipt[]
+  conflicts            SyncConflict[]
+}
+
+model SalesGroup {
+  id            String       @id @default(uuid()) @db.Uuid
+  name          String
+  status        EntityStatus @default(ACTIVE)
+  archivedAt    DateTime?
+  archivedReason String?
+  deletedAt     DateTime?
+  salespersonId String       @db.Uuid
+  salesperson   User         @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  version       Int          @default(1)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  customers     Customer[]
+  purchases     Purchase[]
+  adjustmentRequests PurchaseAdjustmentRequest[]
+
+  @@index([salespersonId, status])
+  @@index([salespersonId, name, status])
+  @@index([deletedAt])
+}
+
+model Customer {
+  id               String       @id @default(uuid()) @db.Uuid
+  name             String
+  remarkName       String?
+  wechatQrUrl      String?      @db.Text
+  alipayQrUrl      String?      @db.Text
+  acquiredAt       DateTime?    @db.Date
+  phoneEncrypted   String?
+  phoneHash        String?
+  wechatEncrypted  String?
+  wechatHash       String?
+  status           EntityStatus @default(ACTIVE)
+  note             String?
+  archivedAt       DateTime?
+  archivedReason   String?
+  deletedAt         DateTime?
+  salespersonId    String       @db.Uuid
+  salesperson      User         @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  groupId           String       @db.Uuid
+  group             SalesGroup  @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  version           Int          @default(1)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  purchases         Purchase[]
+  adjustmentRequests PurchaseAdjustmentRequest[]
+
+  @@index([salespersonId, groupId, status])
+  @@index([deletedAt])
+  @@index([name])
+  @@index([phoneHash])
+  @@index([wechatHash])
+}
+
+model DailyPlan {
+  id            String      @id @default(uuid()) @db.Uuid
+  businessDate  DateTime    @db.Date
+  sessionKey    String      @default("default")
+  sessionName   String      @default("默认场次")
+  variantKey    String      @default("A")
+  variantName   String      @default("保守")
+  sortOrder     Int         @default(0)
+  title         String
+  note          String?
+  odds          Decimal?    @db.Decimal(10, 4)
+  result        PlanResult  @default(PENDING)
+  finalGoals    Int?
+  finalScore    String?     @db.VarChar(5)
+  createdById   String      @db.Uuid
+  createdBy     User        @relation("PlanCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  version       Int         @default(1)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  payouts       PayoutConfirmation[]
+
+  @@unique([businessDate, sessionKey, variantKey])
+  @@index([businessDate, sortOrder, variantKey])
+  @@index([businessDate, sessionKey, sortOrder])
+  @@index([businessDate, result])
+}
+
+model Purchase {
+  id            String         @id @default(uuid()) @db.Uuid
+  clientId      String         @unique
+  businessDate  DateTime       @db.Date
+  sessionKey    String         @default("default")
+  variantKey    String         @default("A")
+  amountCents   BigInt
+  specialTicketAmountCents BigInt @default(0)
+  regularPaymentMethod RegularPaymentMethod?
+  regularWechatAmountCents BigInt @default(0)
+  regularDistributionAmountCents BigInt @default(0)
+  regularAlipayAmountCents BigInt @default(0)
+  note          String?
+  status        PurchaseStatus @default(ACTIVE)
+  customerId    String         @db.Uuid
+  customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  salespersonId String         @db.Uuid
+  salesperson   User           @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  groupId       String         @db.Uuid
+  group         SalesGroup     @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  version       Int            @default(1)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  payouts       PayoutConfirmation[]
+  specialTicketPayoutResolution SpecialTicketPayoutResolution?
+  adjustmentRequests PurchaseAdjustmentRequest[]
+
+  @@unique([customerId, businessDate, sessionKey, variantKey])
+  @@index([businessDate, sessionKey, variantKey, salespersonId, groupId, status])
+  @@index([customerId, businessDate, sessionKey, variantKey])
+}
+
+model PayoutConfirmation {
+  id            String    @id @default(uuid()) @db.Uuid
+  clientId      String    @unique
+  planId        String    @db.Uuid
+  plan          DailyPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  purchaseId    String    @db.Uuid
+  purchase      Purchase  @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  amountCents   BigInt
+  confirmedById String    @db.Uuid
+  confirmedBy   User      @relation(fields: [confirmedById], references: [id], onDelete: Restrict)
+  createdAt     DateTime  @default(now())
+
+  @@index([purchaseId, createdAt])
+  @@index([planId])
+}
+
+model SpecialTicketPayoutResolution {
+  id            String   @id @default(uuid()) @db.Uuid
+  purchaseId    String   @unique @db.Uuid
+  purchase      Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  handledAmountCents BigInt
+  handledById   String   @db.Uuid
+  handledBy     User     @relation("SpecialTicketPayoutHandler", fields: [handledById], references: [id], onDelete: Restrict)
+  handledByName String
+  handledAt     DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([handledById, handledAt])
+}
+
+model DailyClose {
+  id                  String      @id @default(uuid()) @db.Uuid
+  businessDate        DateTime    @db.Date
+  salespersonId       String      @db.Uuid
+  salesperson         User        @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  status              CloseStatus @default(PENDING)
+  purchaseCount       Int         @default(0)
+  receivedAmountCents BigInt      @default(0)
+  regularAmountCents  BigInt?
+  specialTicketAmountCents BigInt?
+  regularWechatAmountCents BigInt?
+  regularDistributionAmountCents BigInt?
+  regularAlipayAmountCents BigInt?
+  regularSessionAmounts Json?
+  confirmedAt         DateTime?
+  changedAfterConfirmation Boolean @default(false)
+  reopenedAt          DateTime?
+  version             Int         @default(1)
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  @@unique([businessDate, salespersonId])
+}
+
+model PurchaseAdjustmentRequest {
+  id            String           @id @default(uuid()) @db.Uuid
+  clientId      String?          @unique
+  purchaseId    String?          @db.Uuid
+  purchase      Purchase?        @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  salespersonId String           @db.Uuid
+  salesperson   User             @relation("AdjustmentSalesperson", fields: [salespersonId], references: [id], onDelete: Restrict)
+  reviewerId    String?          @db.Uuid
+  reviewer      User?            @relation("AdjustmentReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+  customerId    String           @db.Uuid
+  customer      Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  groupId       String           @db.Uuid
+  group         SalesGroup       @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  businessDate  DateTime         @db.Date
+  sessionKey    String           @default("default")
+  variantKey    String           @default("A")
+  action        AdjustmentAction
+  amountCents   BigInt?
+  specialTicketAmountCents BigInt?
+  regularPaymentMethod RegularPaymentMethod?
+  regularWechatAmountCents BigInt @default(0)
+  regularDistributionAmountCents BigInt @default(0)
+  regularAlipayAmountCents BigInt @default(0)
+  note          String?
+  before        Json?
+  after         Json
+  status        AdjustmentStatus @default(PENDING)
+  reviewedAt    DateTime?
+  version       Int              @default(1)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([status, createdAt])
+  @@index([salespersonId, businessDate, sessionKey, variantKey])
+  @@index([purchaseId])
+}
+
+model SalesCommissionReset {
+  id            String   @id @default(uuid()) @db.Uuid
+  salespersonId String   @db.Uuid
+  salesperson   User     @relation("CommissionSalesperson", fields: [salespersonId], references: [id], onDelete: Restrict)
+  resetById     String   @db.Uuid
+  resetBy       User     @relation("CommissionResetBy", fields: [resetById], references: [id], onDelete: Restrict)
+  resetDate     DateTime @db.Date
+  note          String?
+  createdAt     DateTime @default(now())
+
+  @@index([salespersonId, resetDate])
+  @@index([resetById, createdAt])
+}
+
+model SalesPerformanceAdjustment {
+  id            String   @id @default(uuid()) @db.Uuid
+  salespersonId String   @db.Uuid
+  salesperson   User     @relation("PerformanceAdjustmentSalesperson", fields: [salespersonId], references: [id], onDelete: Restrict)
+  businessDate  DateTime @db.Date
+  amountCents   BigInt
+  dedupeKey     String   @unique
+  reason        String   @db.Text
+  createdAt     DateTime @default(now())
+
+  @@index([salespersonId, businessDate])
+  @@index([businessDate])
+}
+
+model CompanyRevenueReset {
+  id          String   @id @default(uuid()) @db.Uuid
+  resetById   String   @db.Uuid
+  resetBy     User     @relation("CompanyRevenueResetBy", fields: [resetById], references: [id], onDelete: Restrict)
+  resetDate   DateTime @db.Date
+  createdAt   DateTime @default(now())
+
+  @@index([resetDate])
+  @@index([resetById, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String   @db.Uuid
+  actor      User     @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model SyncReceipt {
+  id                String   @id @default(uuid()) @db.Uuid
+  clientOperationId String   @unique
+  actorId           String   @db.Uuid
+  actor              User     @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  entityType         String
+  entityId           String
+  createdAt          DateTime @default(now())
+}
+
+model SyncConflict {
+  id                String         @id @default(uuid()) @db.Uuid
+  clientOperationId String         @unique
+  actorId           String         @db.Uuid
+  actor              User           @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  entityType        String
+  entityId          String
+  baseVersion       Int
+  localPayload      Json
+  serverPayload     Json
+  status            ConflictStatus @default(OPEN)
+  resolvedAt        DateTime?
+  createdAt         DateTime       @default(now())
+
+  @@index([actorId, status, createdAt])
+}
+
+model RiskAlertResolution {
+  id             String   @id @default(uuid()) @db.Uuid
+  alertKey       String   @unique
+  settlementDate DateTime @db.Date
+  scope          String
+  type           String
+  salespersonId  String   @db.Uuid
+  groupId        String?  @db.Uuid
+  customerId     String?  @db.Uuid
+  reason         String   @db.Text
+  handledById    String   @db.Uuid
+  handledByName  String
+  handledAt      DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  @@index([settlementDate])
+  @@index([salespersonId, settlementDate])
+}
+
+model SalesDailyReport {
+  id            String   @id @default(uuid()) @db.Uuid
+  businessDate  DateTime @db.Date
+  salespersonId String   @db.Uuid
+  salesperson   User     @relation("SalesDailyReportSalesperson", fields: [salespersonId], references: [id], onDelete: Restrict)
+  submittedAt   DateTime?
+  version       Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  items         SalesDailyReportItem[]
+
+  @@unique([salespersonId, businessDate])
+  @@index([businessDate])
+}
+
+model SalesDailyReportItem {
+  id                    String   @id @default(uuid()) @db.Uuid
+  reportId              String   @db.Uuid
+  report                SalesDailyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  customerId            String   @db.Uuid
+  customerName          String
+  wechat                String?
+  acquiredAt            DateTime? @db.Date
+  groupName             String
+  isThousandCustomer    Boolean  @default(false)
+  purchaseAmountCents   BigInt   @default(0)
+  contacted             Boolean  @default(false)
+  deepChatted           Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@unique([reportId, customerId])
+  @@index([customerId])
+}
+
+model SystemSetting {
+  id            String   @id @default("default")
+  riskThreshold Decimal  @default(0.2) @db.Decimal(5, 4)
+  version       Int      @default(1)
+  updatedAt     DateTime @updatedAt
+}

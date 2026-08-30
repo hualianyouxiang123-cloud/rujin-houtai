@@ -1,0 +1,1 @@
+ALTER TABLE "DailyPlan" ALTER COLUMN "odds" DROP NOT NULL;
